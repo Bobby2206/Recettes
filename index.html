@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#2f6b3a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>body{margin:0}</style>
+<title>Carnet de recettes</title>
+<style>
+/* Une colonne : liste, fiche ou formulaire */
+:root{--bg:#f4f7f1;--card:#fff;--fg:#1c2a1f;--muted:#5c6b5f;--line:#d8e1d3;--accent:#2f6b3a;--on:#fff;--soft:#e6efe0;--danger:#a3362a;
+--disp:'Bricolage Grotesque',system-ui,sans-serif;--body:'Source Sans 3',system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121813;--card:#1a221c;--fg:#e8efe6;--muted:#9cab9e;--line:#2d3a30;--accent:#8fcf8a;--on:#10200f;--soft:#233026;--danger:#f09a8e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121813;--card:#1a221c;--fg:#e8efe6;--muted:#9cab9e;--line:#2d3a30;--accent:#8fcf8a;--on:#10200f;--soft:#233026;--danger:#f09a8e;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:17px/1.5 var(--body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:620px;margin:0 auto;padding-block:20px 48px;display:flex;flex-direction:column;gap:16px}
+h1,h2{font-family:var(--disp);margin:0;line-height:1.15;text-wrap:balance}
+h1{font-size:30px}h2{font-size:20px}
+button,input,textarea,select{font:inherit;color:inherit}
+button{background:var(--soft);border:1px solid transparent;border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:600}
+button.p{background:var(--accent);color:var(--on)}
+button.d{background:none;color:var(--danger);border-color:var(--line)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+input,textarea,select{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%;min-width:0}
+textarea{resize:vertical}
+a{color:var(--accent)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.item{text-align:left;background:var(--card);border-color:var(--line);display:flex;flex-direction:column;gap:2px;width:100%}
+.item strong{font:700 19px var(--disp)}
+.muted{color:var(--muted);font-size:15px;font-weight:400}
+.portions{justify-content:space-between;background:var(--soft);border-radius:12px;padding:10px}
+.portions button{background:var(--card);min-width:46px}
+.ing{list-style:none;margin:0;padding:0}
+.ing li{display:grid;grid-template-columns:7.5em 1fr;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ing li:last-child{border:0}
+.ing b{font-variant-numeric:tabular-nums;color:var(--accent)}
+ol{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px}
+label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:15px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.line{display:grid;grid-template-columns:4.5em 6.5em 1fr auto;gap:6px}
+.line button{padding:6px 11px}
+@media(max-width:460px){.line{grid-template-columns:1fr 1fr auto}.line .n{grid-column:1/3;grid-row:2}.line{padding-bottom:10px;border-bottom:1px solid var(--line)}}
+.err{color:var(--danger);font-weight:600}
+</style>
+<main id="app"><h1>Carnet de recettes</h1><p class="muted">Chargement des recettes…</p></main>
+<script>
+(()=>{
+const app=document.getElementById('app');
+let db=null,recipes=[],view='list',current=null,people=null,draft=null,query='',message='',ready=false,confirmDel=false,importer,exporter;
+
+function h(tag,attrs,...kids){
+  const e=document.createElement(tag);
+  for(const [k,v] of Object.entries(attrs||{})){
+    if(k.startsWith('on'))e.addEventListener(k.slice(2),v);
+    else if(k==='value')e.value=v;
+    else e.setAttribute(k,v);
+  }
+  for(const c of kids.flat())if(c!=null&&c!==false)e.append(c);
+  return e;
+}
+const btn=(t,fn,c)=>h('button',{type:'button',class:c||'',onclick:fn},t);
+const go=v=>{view=v;message='';confirmDel=false;render();scrollTo(0,0)};
+
+function num(s){
+  s=String(s??'').trim().replace(',','.');
+  if(!s)return null;
+  const f=s.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)$/);
+  if(f)return +f[3]?(+(f[1]||0))+f[2]/f[3]:NaN;
+  return Number(s);
+}
+const fmt=n=>n.toLocaleString('fr-BE',{maximumFractionDigits:n>=10?0:2});
+
+const BASE=['Petit déjeuner','Plats','Sauces','Desserts','Autres'], CKEY='carnet-categories';
+let filter='',mine=[];
+try{mine=JSON.parse(localStorage.getItem(CKEY))||[]}catch(e){}
+const catOf=r=>{const c=String(r.categorie||'').trim();return c==='Accompagnement'?'Plats':c||'Autres'};
+const cats=()=>[...new Set([...BASE,...mine,...recipes.map(catOf)])];
+const saveCats=()=>{try{localStorage.setItem(CKEY,JSON.stringify(mine))}catch(e){}};
+function addCat(){
+  const n=(prompt('Nom de la nouvelle catégorie')||'').trim();
+  if(!n)return null;
+  const found=cats().find(c=>c.toLowerCase()===n.toLowerCase());
+  if(found)return found;
+  mine.push(n);saveCats();return n;
+}
+function list(){
+  const results=h('div',{class:'row'});
+  const fill=()=>{
+    const q=query.toLowerCase();
+    const found=recipes.filter(r=>(!filter||catOf(r)===filter)&&[r.titre,catOf(r),...(r.ingredients||[]).map(i=>i.n)].join(' ').toLowerCase().includes(q))
+      .sort((a,b)=>String(a.titre).localeCompare(String(b.titre),'fr'));
+    results.replaceChildren(...found.map(r=>h('button',{type:'button',class:'item',onclick:()=>{current=r.id;people=r.portions;go('show')}},
+      h('strong',{},r.titre),h('span',{class:'muted'},[catOf(r),r.cuisson&&'cuisson '+r.cuisson].filter(Boolean).join(' · ')))));
+    if(!found.length)results.append(h('p',{class:'muted'},!ready?'Chargement des recettes…':recipes.length?'Aucune recette ici pour le moment.':'Aucune recette pour le moment. Ajoutez la première.'));
+  };
+  fill();
+  return [h('h1',{},'Carnet de recettes'),
+    h('input',{id:'q',type:'search',placeholder:'Chercher une recette ou un ingrédient',value:query,'aria-label':'Chercher',oninput:e=>{query=e.target.value;fill()}}),
+    h('div',{class:'row'},['',...cats()].map(c=>btn(c||'Toutes',()=>{filter=c;render()},filter===c?'p':'')),
+      btn('+ Catégorie',()=>{const c=addCat();if(c){filter=c;render()}},'d')),
+    mine.includes(filter)&&!recipes.some(r=>catOf(r)===filter)&&btn('Supprimer la catégorie « '+filter+' »',()=>{mine=mine.filter(c=>c!==filter);saveCats();filter='';render()},'d'),
+    results,
+    db&&btn('+ Nouvelle recette',()=>{draft={id:null,titre:'',categorie:filter||'Plats',portions:4,prep:'',cuisson:'',source:'',ingredients:[{q:'',u:'',n:''}],etapes:'',notes:''};go('edit')},'p'),
+    h('div',{class:'row'},btn('Sauvegarder mes recettes',()=>exporter()),
+      h('label',{},'Importer un fichier',h('input',{type:'file',accept:'.json,application/json',onchange:e=>e.target.files[0]&&importer(e.target.files[0])})))];
+}
+
+function show(){
+  const r=recipes.find(x=>x.id===current);
+  if(!r){view='list';return list()}
+  const base=num(r.portions)||1, p=people||base;
+  const set=n=>{people=Math.min(50,Math.max(1,n));render()};
+  const safe=/^https:\/\//.test(r.source||'');
+  return [h('div',{class:'row'},btn('← Recettes',()=>go('list'))),
+    h('h1',{},r.titre),
+    h('div',{class:'muted'},[catOf(r),r.prep&&'préparation '+r.prep,r.cuisson&&'cuisson '+r.cuisson].filter(Boolean).join(' · ')),
+    h('div',{class:'row portions'},btn('−',()=>set(p-1)),h('strong',{'aria-live':'polite'},'Pour '+p+(p>1?' personnes':' personne')),btn('+',()=>set(p+1))),
+    h('section',{class:'card'},h('h2',{},'Ingrédients'),h('ul',{class:'ing'},(r.ingredients||[]).map(i=>{
+      const q=num(i.q);
+      return h('li',{},h('b',{},q==null?'au goût':[fmt(q*p/base),i.u].filter(Boolean).join(' ')),h('span',{},i.n));
+    }))),
+    h('section',{class:'card'},h('h2',{},'Préparation'),h('ol',{},String(r.etapes||'').split('\n').filter(s=>s.trim()).map(s=>h('li',{},s)))),
+    r.notes&&h('section',{class:'card'},h('h2',{},'Notes'),h('div',{style:'white-space:pre-line'},r.notes)),
+    safe&&h('a',{href:r.source,target:'_blank',rel:'noopener'},'Voir la recette d’origine'),
+    db&&btn('Modifier la recette',()=>{draft=JSON.parse(JSON.stringify(r));go('edit')},'p')];
+}
+
+function field(label,key,attrs,tag='input'){
+  return h('label',{},label,h(tag,{id:'f-'+key,...attrs,value:draft[key]??'',oninput:e=>draft[key]=e.target.value}));
+}
+function edit(){
+  const ing=draft.ingredients||(draft.ingredients=[]);
+  const cell=(i,k,n,ph,c)=>h('input',{id:'i'+n+k,class:c||'',placeholder:ph,'aria-label':ph,value:i[k]??'',oninput:e=>i[k]=e.target.value});
+  return [h('h1',{},draft.id?'Modifier la recette':'Nouvelle recette'),
+    field('Titre','titre'),
+    h('div',{class:'two'},h('label',{},'Catégorie',h('select',{id:'f-categorie',onchange:e=>{if(e.target.value==='+'){const c=addCat();if(c)draft.categorie=c;render()}else draft.categorie=e.target.value}},
+      cats().map(c=>h('option',c===catOf(draft)?{value:c,selected:''}:{value:c},c)),h('option',{value:'+'},'+ Nouvelle catégorie…'))),field('Quantités pour (personnes)','portions',{inputmode:'numeric'})),
+    h('div',{class:'two'},field('Préparation','prep',{placeholder:'10 min'}),field('Cuisson','cuisson',{placeholder:'20 min'})),
+    h('section',{class:'card'},h('h2',{},'Ingrédients'),h('div',{class:'muted'},'Quantité, unité, nom. Laissez la quantité vide pour « au goût ».'),
+      ing.map((i,n)=>h('div',{class:'line'},cell(i,'q',n,'Qté'),cell(i,'u',n,'Unité'),cell(i,'n',n,'Ingrédient','n'),
+        h('button',{type:'button',class:'d','aria-label':'Retirer '+(i.n||'cet ingrédient'),onclick:()=>{ing.splice(n,1);render()}},'✕'))),
+      btn('+ Ajouter un ingrédient',()=>{ing.push({q:'',u:'',n:''});render()})),
+    field('Étapes (une par ligne)','etapes',{rows:7},'textarea'),
+    field('Notes','notes',{rows:3},'textarea'),
+    field('Lien d’origine','source',{type:'url',placeholder:'https://…'}),
+    message&&h('p',{class:'err',role:'alert'},message),
+    h('div',{class:'row'},btn('Enregistrer',save,'p'),btn('Annuler',()=>go(draft.id?'show':'list')),
+      draft.id&&btn(confirmDel?'Confirmer la suppression':'Supprimer',remove,'d'))];
+}
+
+const fail=e=>{message=e&&e.code==='quota_exceeded'?'Le carnet est plein.':'L’enregistrement a échoué. Vérifiez la connexion et vos droits de modification, puis réessayez.';render()};
+let busy=false;
+async function save(){
+  if(busy)return;
+  const {id,...d}=draft;
+  d.titre=String(d.titre||'').trim();
+  d.portions=num(d.portions);
+  d.ingredients=d.ingredients.filter(i=>String(i.n||'').trim());
+  if(!d.titre){message='Donnez un titre à la recette.';return render()}
+  if(!(d.portions>0)){message='Indiquez pour combien de personnes sont les quantités.';return render()}
+  const bad=d.ingredients.find(i=>Number.isNaN(num(i.q)));
+  if(bad){message='La quantité de « '+bad.n+' » doit être un nombre, par exemple 2, 0,5 ou 1/2.';return render()}
+  const key=id||'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  busy=true;
+  try{
+    await db.doc('recipes/'+key).set(d);
+    const i=recipes.findIndex(r=>r.id===key);
+    if(i<0)recipes.push({id:key,...d});else recipes[i]={id:key,...d};
+    current=key;people=d.portions;go('show');
+  }catch(e){fail(e)}
+  busy=false;
+}
+async function remove(){
+  if(!confirmDel){confirmDel=true;return render()}
+  try{await db.doc('recipes/'+draft.id).delete();recipes=recipes.filter(r=>r.id!==draft.id);go('list')}catch(e){fail(e)}
+}
+
+function render(){
+  app.replaceChildren(...(view==='edit'?edit():view==='show'?show():list()).filter(Boolean));
+}
+
+const KEY='carnet-recettes';
+  const SEED={"brocoli-airfryer": {"categorie": "Accompagnement", "cuisson": "12 à 15 min", "etapes": "Préchauffez la friteuse à air à 200 °C.\nSans le décongeler, mélangez le brocoli avec l’huile et les assaisonnements dans un grand bol.\nÉtalez en une seule couche et cuisez 12 à 15 minutes, en secouant le panier à mi-cuisson.\nServez chaud, avec citron ou parmesan selon l’envie.", "ingredients": [{"n": "brocoli surgelé", "q": "340", "u": "g"}, {"n": "huile d’olive", "q": "1,5", "u": "c. à soupe"}, {"n": "ail en poudre", "q": "0,5", "u": "c. à café"}, {"n": "sel", "q": "0,5", "u": "c. à café"}, {"n": "poivre noir", "q": "0,25", "u": "c. à café"}, {"n": "jus de citron ou parmesan (facultatif)", "q": "", "u": ""}], "notes": "Ne remplissez pas trop le panier : faites deux fournées si nécessaire.\nLe parmesan s’ajoute dans les 2 dernières minutes pour éviter qu’il brûle.", "portions": 4, "prep": "5 min", "source": "https://www.nobleveggies.com/fr/brocoli-surgele-a-la-friteuse-a-air/", "titre": "Brocoli surgelé à la friteuse à air"}};
+  let data,listener;
+  try{const s=localStorage.getItem(KEY);data=s?JSON.parse(s):SEED}
+  catch(e){app.replaceChildren(h('p',{class:'err'},'Impossible de lire les recettes enregistrées sur ce téléphone.'));return}
+  const snap=()=>listener({docs:Object.entries(data).map(([id,d])=>({id,data:()=>JSON.parse(JSON.stringify(d))}))});
+  const commit=next=>{localStorage.setItem(KEY,JSON.stringify(next));data=next};
+  db={
+    collection:()=>({onSnapshot:f=>{listener=f;snap()}}),
+    doc:path=>{const id=path.split('/')[1];return{
+      set:async d=>commit({...data,[id]:d}),
+      delete:async()=>{const n={...data};delete n[id];commit(n)}}}
+  };
+  db.collection().onSnapshot(s=>{ready=true;recipes=s.docs.map(d=>({id:d.id,...d.data()}));render()});
+  importer=async file=>{
+    try{
+      const add=JSON.parse(await file.text());
+      const ok=Object.values(add).every(r=>r&&typeof r.titre==='string'&&Array.isArray(r.ingredients));
+      if(!ok||Array.isArray(add))throw 0;
+      commit({...data,...add});snap();alert(Object.keys(add).length+' recette(s) importée(s).');
+    }catch(e){alert('Ce fichier n’a pas pu être importé.')}
+  };
+  exporter=()=>{
+    const a=h('a',{href:URL.createObjectURL(new Blob([JSON.stringify(data,null,1)],{type:'application/json'})),download:'mes-recettes.json'});
+    a.click();
+  };
+  render();
+  navigator.storage?.persist?.();
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+})();
+</script>
